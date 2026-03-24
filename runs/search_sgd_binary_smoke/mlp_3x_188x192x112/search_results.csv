@@ -1,0 +1,2 @@
+trial,stage,stage_trial,best_val_loss,validation_loss_var,test_loss,test_loss_var,best_epoch_mean,terminating_epoch_mean,representative_seed,lr,regularization_strength
+0,random,0,0.6857306361198425,0.0,0.6850141306077281,0.0,1000.0,1000.0,1,0.00023737684161446892,1.2983443910253406e-06

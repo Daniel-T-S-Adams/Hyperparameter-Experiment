@@ -1,0 +1,64 @@
+architecture:
+  name: mlp_3x_188x192x112
+  layers:
+  - 188
+  - 192
+  - 112
+dataset:
+  name: mnist
+  class_subset:
+  - 3
+  - 8
+  label_map:
+    3: 0
+    8: 1
+  num_classes: 2
+  input_shape:
+  - 1
+  - 28
+  - 28
+  input_dim: 784
+  train_examples: 9985
+  val_examples: 1997
+  test_examples: 1984
+hyperparameters:
+  lr: 0.06309573444801937
+  regularization_strength: 0.0006812920690579624
+best_trial_idx: 31
+best_trial_stage: refinement
+search_method: two_stage_grid
+search_eval_seeds:
+- 1
+- 2
+- 3
+- 4
+- 5
+- 6
+- 7
+- 8
+- 9
+- 10
+- 11
+- 12
+- 13
+- 14
+- 15
+- 16
+- 17
+- 18
+- 19
+- 20
+best_validation_loss: 0.036920699384063484
+validation_loss_stats:
+  mean: 0.036920699384063484
+  var: 0.0001913086358537942
+  min: 0.026855096220970154
+  max: 0.0902000218629837
+test_loss_stats:
+  mean: 0.03630044992652632
+  var: 0.0001707342507464383
+  min: 0.027908983670415416
+  max: 0.08537128916190516
+best_epoch_mean: 468.6
+terminating_epoch_mean: 484.6
+representative_seed: 11

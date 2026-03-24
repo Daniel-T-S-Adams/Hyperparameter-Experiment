@@ -1,0 +1,31 @@
+architecture:
+  name: mlp_3x_248x32x92
+  layers:
+  - 248
+  - 32
+  - 92
+dataset:
+  name: mnist
+  class_subset:
+  - 3
+  - 8
+  label_map:
+    3: 0
+    8: 1
+  num_classes: 2
+  input_shape:
+  - 1
+  - 28
+  - 28
+  input_dim: 784
+  train_examples: 9985
+  val_examples: 1997
+  test_examples: 1984
+hyperparameters:
+  lr: 0.06309573444801937
+  regularization_strength: 1.4677992676220696e-06
+seed: 4
+best_validation_loss: 0.0317922867834568
+best_epoch: 464
+terminating_epoch: 480
+test_loss: 0.030698947247958953

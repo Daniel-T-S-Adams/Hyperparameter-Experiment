@@ -1,0 +1,5 @@
+run_dir: runs/mnist-binary-3v8-sgd-grid_20260306_141314
+search_output_dir: runs/mnist-binary-3v8-sgd-grid_20260306_141314/search
+transfer_output_dir: runs/mnist-binary-3v8-sgd-grid_20260306_141314/transfer
+search_config_path: configs/search_sgd_binary.yaml
+transfer_config_path: configs/transfer_sgd_binary.yaml

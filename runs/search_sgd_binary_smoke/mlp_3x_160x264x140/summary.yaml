@@ -1,0 +1,29 @@
+architecture:
+  name: mlp_3x_160x264x140
+  layers:
+  - 160
+  - 264
+  - 140
+dataset:
+  name: mnist
+  class_subset:
+  - 3
+  - 8
+  label_map:
+    3: 0
+    8: 1
+  num_classes: 2
+  input_shape:
+  - 1
+  - 28
+  - 28
+  input_dim: 784
+  train_examples: 9985
+  val_examples: 1997
+  test_examples: 1984
+best_validation_loss: 0.06580539047718048
+test_loss_stats:
+  mean: 0.060789441149080956
+  var: 0.0
+  min: 0.060789441149080956
+  max: 0.060789441149080956

@@ -15,15 +15,20 @@ The experiment runs in two phases:
 ```
 ├── configs/
 │   ├── defaults.yaml          # Global training defaults (batch size, patience, device, etc.)
+│   ├── defaults_mnist_binary_3v8.yaml  # Example binary-MNIST defaults (digits 3 vs 8)
+│   ├── defaults_mnist_binary_3v8_sgd.yaml  # Binary-MNIST SGD/grid-search defaults
 │   ├── search_space.yaml      # Hyperparameter ranges (AdamW + dropout + leaky ReLU alpha)
+│   ├── search_space_sgd_binary.yaml  # SGD hyperparameter ranges for binary MNIST
 │   ├── architectures.yaml     # Architecture grid (layer widths)
 │   ├── search.yaml            # Search phase config (num_trials, retrain seeds)
-│   └── transfer.yaml          # Transfer config (seeds, path to search results)
+│   ├── search_sgd_binary.yaml # Two-stage log-grid search config for binary MNIST
+│   ├── transfer.yaml          # Transfer config (seeds, path to search results)
+│   └── transfer_sgd_binary.yaml  # Transfer config for the binary SGD experiment
 ├── src/
 │   ├── data.py                # MNIST loading, train/val/test split, dataloaders
 │   ├── model.py               # MLP model definition
 │   ├── train.py               # Training loop with early stopping
-│   ├── search.py              # Random hyperparameter sampling
+│   ├── search.py              # Random and grid search utilities
 │   ├── experiments.py         # Search and transfer orchestration
 │   ├── reporting.py           # CSV/plot saving and statistics
 │   └── utils.py               # Seeding, YAML I/O, device resolution
@@ -59,7 +64,36 @@ Key settings in `configs/defaults.yaml`:
 | `training.val_interval` | `4` | Epochs between validation evaluations |
 | `data.preload` | `cuda` | Preload dataset to GPU (`cuda`, `cpu`, or `false`) |
 
+Optional MNIST subset settings:
+
+| Setting | Default | Description |
+|---|---|---|
+| `data.class_subset` | `null` | Ordered list of MNIST labels to keep. Example: `[3, 8]` trains only on digits 3 and 8. |
+| `data.remap_subset_labels` | `true` | Required for subset runs; remaps the selected labels to contiguous class IDs `0..N-1`. |
+| `data.val_fraction` | `null` | Optional validation split fraction. When set, it overrides `train_size` and `val_size`. |
+
+The order of `data.class_subset` is semantic. For example:
+
+- `[3, 8]` maps `3 -> 0`, `8 -> 1`
+- `[8, 3]` maps `8 -> 0`, `3 -> 1`
+
+Binary MNIST still uses the same two-logit `CrossEntropyLoss` training path as the multi-class runs.
+
+Optional fixed model settings:
+
+| Setting | Default | Description |
+|---|---|---|
+| `model.dropout` | `0.0` | Default dropout when it is not part of the search space. |
+| `model.leaky_relu_alpha` | `0.01` | Default leaky-ReLU slope when it is not part of the search space. |
+
 The hyperparameter search space is defined in `configs/search_space.yaml` (log-uniform sampling for lr/eps/weight_decay, uniform for betas/dropout/leaky_relu_alpha).
+
+For the binary SGD experiment, use `configs/search_space_sgd_binary.yaml`. It searches only:
+
+- `lr`
+- `regularization_strength`
+
+with the model fixed to no dropout and `leaky_relu_alpha = 0.05`.
 
 Architecture combinations are defined in `configs/architectures.yaml` as a grid of layer widths.
 
@@ -87,6 +121,18 @@ python run_experiment.py \
   --transfer-config configs/transfer.yaml
 ```
 
+For binary MNIST (`3 vs 8`), switch the defaults file:
+
+```bash
+python run_experiment.py \
+  --phase run \
+  --defaults configs/defaults_mnist_binary_3v8.yaml \
+  --search-space configs/search_space.yaml \
+  --architectures configs/architectures.yaml \
+  --search-config configs/search.yaml \
+  --transfer-config configs/transfer.yaml
+```
+
 By default, `run_dir` is auto-named as:
 
 - `runs/<project_name>_<YYYYMMDD_HHMMSS>/`
@@ -107,6 +153,28 @@ python run_experiment.py \
   --search-space configs/search_space.yaml \
   --architectures configs/architectures.yaml \
   --config configs/search.yaml
+```
+
+Binary MNIST example:
+
+```bash
+python run_experiment.py \
+  --phase search \
+  --defaults configs/defaults_mnist_binary_3v8.yaml \
+  --search-space configs/search_space.yaml \
+  --architectures configs/architectures.yaml \
+  --config configs/search.yaml
+```
+
+Binary MNIST SGD two-stage grid example:
+
+```bash
+python run_experiment.py \
+  --phase search \
+  --defaults configs/defaults_mnist_binary_3v8_sgd.yaml \
+  --search-space configs/search_space_sgd_binary.yaml \
+  --architectures configs/architectures.yaml \
+  --config configs/search_sgd_binary.yaml
 ```
 
 Edit `configs/search.yaml` to configure:
@@ -160,6 +228,28 @@ python run_experiment.py \
   --config configs/transfer.yaml
 ```
 
+Binary MNIST example:
+
+```bash
+python run_experiment.py \
+  --phase transfer \
+  --defaults configs/defaults_mnist_binary_3v8.yaml \
+  --search-space configs/search_space.yaml \
+  --architectures configs/architectures.yaml \
+  --config configs/transfer.yaml
+```
+
+Binary MNIST SGD transfer example:
+
+```bash
+python run_experiment.py \
+  --phase transfer \
+  --defaults configs/defaults_mnist_binary_3v8_sgd.yaml \
+  --search-space configs/search_space_sgd_binary.yaml \
+  --architectures configs/architectures.yaml \
+  --config configs/transfer_sgd_binary.yaml
+```
+
 Edit `configs/transfer.yaml` to configure:
 
 - `transfer.seeds` — random seeds for each (target, source) pair
@@ -181,6 +271,17 @@ Edit `configs/transfer.yaml` to configure:
 ```bash
 # Run search + transfer in one auto-named run directory
 python run_experiment.py --phase run
+
+# Run binary MNIST (3 vs 8) with the example defaults
+python run_experiment.py --phase run --defaults configs/defaults_mnist_binary_3v8.yaml
+
+# Run the binary MNIST SGD/two-stage-grid experiment
+python run_experiment.py \
+  --phase run \
+  --defaults configs/defaults_mnist_binary_3v8_sgd.yaml \
+  --search-space configs/search_space_sgd_binary.yaml \
+  --search-config configs/search_sgd_binary.yaml \
+  --transfer-config configs/transfer_sgd_binary.yaml
 ```
 
 **For testing**: Before running the full experiment, test with a subset of architectures and fewer trials to verify everything works.

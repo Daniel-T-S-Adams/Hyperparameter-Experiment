@@ -1,0 +1,47 @@
+project_name: mnist-binary-3v8-sgd-grid
+seed: 1
+deterministic: false
+
+device: cuda # auto|cuda|cpu
+
+data:
+  root: data
+  class_subset: [3, 8]
+  remap_subset_labels: true
+  val_fraction: 0.1666666667
+  train_size: null
+  val_size: null
+  num_workers: 2
+  pin_memory: true
+  prefetch_factor: 2
+  persistent_workers: true
+  preload: cuda
+
+model:
+  dropout: 0.0
+  leaky_relu_alpha: 0.05
+
+training:
+  batch_size: 4096
+  max_epochs: 1000
+  patience: 4 # validation checks
+  min_delta: 0.0
+  val_interval: 4
+  val_schedule:
+    - until_epoch: 100
+      interval: 5
+    - interval: 4
+  log_interval: 0
+
+  optimizer: sgd
+  momentum: 0.0
+  weight_decay: 0.0
+
+  loss: cross_entropy
+
+evaluation:
+  test_batch_size: 512
+
+artifacts:
+  save_plots: true
+  save_checkpoints: true

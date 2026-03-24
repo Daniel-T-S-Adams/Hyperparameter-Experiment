@@ -1,0 +1,82 @@
+architectures:
+- architecture:
+    name: mlp_3x_252x32x16
+    layers:
+    - 252
+    - 32
+    - 16
+  dataset: &id001
+    name: mnist
+    class_subset:
+    - 3
+    - 8
+    label_map:
+      3: 0
+      8: 1
+    num_classes: 2
+    input_shape:
+    - 1
+    - 28
+    - 28
+    input_dim: 784
+    train_examples: 9985
+    val_examples: 1997
+    test_examples: 1984
+  best_validation_loss: 0.03601921877513329
+  test_loss_stats:
+    mean: 0.03583842467877173
+    var: 7.477904995505056e-05
+    min: 0.02865273343218911
+    max: 0.07828417612660316
+- architecture:
+    name: mlp_3x_248x32x92
+    layers:
+    - 248
+    - 32
+    - 92
+  dataset: *id001
+  best_validation_loss: 0.0333715233951807
+  test_loss_stats:
+    mean: 0.032825930395554155
+    var: 2.222541260882102e-05
+    min: 0.02723078096225377
+    max: 0.04493114820891811
+- architecture:
+    name: mlp_3x_216x120x84
+    layers:
+    - 216
+    - 120
+    - 84
+  dataset: *id001
+  best_validation_loss: 0.034974826189378895
+  test_loss_stats:
+    mean: 0.035322634010545674
+    var: 7.426872979087198e-05
+    min: 0.026361363729642283
+    max: 0.0752321348315285
+- architecture:
+    name: mlp_3x_188x192x112
+    layers:
+    - 188
+    - 192
+    - 112
+  dataset: *id001
+  best_validation_loss: 0.03704224427541097
+  test_loss_stats:
+    mean: 0.036160243772250675
+    var: 0.00012081898205297172
+    min: 0.027990733723967307
+    max: 0.08633941784501076
+- architecture:
+    name: mlp_3x_100x100x100
+    layers:
+    - 100
+    - 100
+    - 100
+  dataset: *id001
+  best_validation_loss: 0.04027905414501826
+  test_loss_stats:
+    mean: 0.040674534578236846
+    var: 0.00013264488103714668
+    min: 0.030678785135669094
+    max: 0.08249298050518959

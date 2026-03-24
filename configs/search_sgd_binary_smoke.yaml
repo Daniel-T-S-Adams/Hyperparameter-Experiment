@@ -1,0 +1,11 @@
+phase: search
+output_dir: runs/search_sgd_binary_smoke
+
+search:
+  method: random
+  seed: 1
+  num_trials: 1
+  eval_seeds: [1]
+
+retrain:
+  seeds: []

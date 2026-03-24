@@ -6,6 +6,9 @@ device: cuda # auto|cuda|cpu
 
 data:
   root: data
+  class_subset: null
+  remap_subset_labels: true
+  val_fraction: null
   train_size: 50000
   val_size: 10000
   num_workers: 2
@@ -13,6 +16,10 @@ data:
   prefetch_factor: 2
   persistent_workers: true
   preload: cuda
+
+model:
+  dropout: 0.0
+  leaky_relu_alpha: 0.01
 
 training:
   batch_size: 4096
@@ -31,6 +38,7 @@ training:
   betas: [0.9, 0.999]
   eps: 1.0e-08
   weight_decay: 0.0
+  momentum: 0.0
 
   loss: cross_entropy
 

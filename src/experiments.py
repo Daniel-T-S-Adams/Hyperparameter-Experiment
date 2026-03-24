@@ -16,7 +16,12 @@ from .reporting import (
     save_history_csv,
     save_plot,
 )
-from .search import sample_hyperparameters
+from .search import (
+    build_grid_trials,
+    build_refinement_trials,
+    get_searchable_parameters,
+    sample_hyperparameters,
+)
 from .train import evaluate, train_with_early_stopping
 from .utils import ensure_dir, save_yaml, set_seed
 
@@ -42,29 +47,120 @@ def generate_architectures(arch_cfg: Dict) -> List[Dict]:
     return architectures
 
 
-def _build_model(arch: Dict, hparams: Dict, device: torch.device) -> torch.nn.Module:
+def _dataset_signature(dataset_info: Dict) -> Dict:
+    return {
+        "name": dataset_info.get("name"),
+        "class_subset": dataset_info.get("class_subset"),
+        "label_map": dataset_info.get("label_map"),
+        "num_classes": dataset_info.get("num_classes"),
+        "input_shape": dataset_info.get("input_shape"),
+    }
+
+
+def _legacy_full_mnist_dataset_info() -> Dict:
+    return {
+        "name": "mnist",
+        "class_subset": None,
+        "label_map": {label: label for label in range(10)},
+        "num_classes": 10,
+        "input_shape": [1, 28, 28],
+    }
+
+
+def _load_search_meta(search_dir: str) -> Dict:
+    search_meta_path = os.path.join(search_dir, "search_meta.yaml")
+    if not os.path.exists(search_meta_path):
+        return {"dataset": _legacy_full_mnist_dataset_info()}
+
+    with open(search_meta_path, "r", encoding="utf-8") as f:
+        search_meta = yaml.safe_load(f) or {}
+    search_meta.setdefault("dataset", _legacy_full_mnist_dataset_info())
+    return search_meta
+
+
+def _assert_transfer_dataset_compatibility(current_dataset: Dict, search_dataset: Dict) -> None:
+    current_signature = _dataset_signature(current_dataset)
+    search_signature = _dataset_signature(search_dataset)
+    if current_signature != search_signature:
+        raise ValueError(
+            "Transfer dataset mismatch between current config and search artifacts: "
+            f"current={current_signature}, search={search_signature}"
+        )
+
+
+def _resolve_model_hyperparameters(cfg: Dict, hparams: Dict) -> Dict[str, float]:
+    model_cfg = cfg.get("model", {})
+    return {
+        "dropout": float(hparams.get("dropout", model_cfg.get("dropout", 0.0))),
+        "leaky_relu_alpha": float(
+            hparams.get("leaky_relu_alpha", model_cfg.get("leaky_relu_alpha", 0.01))
+        ),
+    }
+
+
+def _build_model(
+    arch: Dict,
+    hparams: Dict,
+    cfg: Dict,
+    dataset_info: Dict,
+    device: torch.device,
+) -> torch.nn.Module:
+    model_hparams = _resolve_model_hyperparameters(cfg, hparams)
     model = MLP(
         layers=arch["layers"],
-        dropout=hparams["dropout"],
-        leaky_relu_alpha=hparams["leaky_relu_alpha"],
+        dropout=model_hparams["dropout"],
+        leaky_relu_alpha=model_hparams["leaky_relu_alpha"],
+        input_dim=dataset_info["input_dim"],
+        num_classes=dataset_info["num_classes"],
     )
     return model.to(device)
 
 
-def _create_optimizer(model, hparams: Dict) -> torch.optim.Optimizer:
-    return torch.optim.AdamW(
-        model.parameters(),
-        lr=hparams["lr"],
-        betas=(hparams["beta1"], hparams["beta2"]),
-        eps=hparams["eps"],
-        weight_decay=hparams["weight_decay"],
-    )
+def _create_optimizer(
+    model,
+    hparams: Dict,
+    training_cfg: Dict,
+) -> torch.optim.Optimizer:
+    optimizer_name = str(training_cfg.get("optimizer", "adamw")).lower()
+
+    if optimizer_name == "adamw":
+        return torch.optim.AdamW(
+            model.parameters(),
+            lr=hparams["lr"],
+            betas=(hparams["beta1"], hparams["beta2"]),
+            eps=hparams["eps"],
+            weight_decay=hparams["weight_decay"],
+        )
+
+    if optimizer_name == "sgd":
+        weight_decay = float(
+            hparams.get(
+                "regularization_strength",
+                hparams.get("weight_decay", training_cfg.get("weight_decay", 0.0)),
+            )
+        )
+        return torch.optim.SGD(
+            model.parameters(),
+            lr=float(hparams["lr"]),
+            momentum=float(training_cfg.get("momentum", 0.0)),
+            weight_decay=weight_decay,
+        )
+
+    raise ValueError(f"Unsupported optimizer '{optimizer_name}'.")
+
+
+def _get_search_eval_seeds(cfg: Dict) -> List[int]:
+    eval_seeds = cfg.get("search", {}).get("eval_seeds")
+    if eval_seeds:
+        return [int(seed) for seed in eval_seeds]
+    return [int(cfg["seed"])]
 
 
 def _run_trial(
     arch: Dict,
     hparams: Dict,
     datasets,
+    dataset_info: Dict,
     cfg: Dict,
     device: torch.device,
     seed: int,
@@ -75,7 +171,7 @@ def _run_trial(
     save_history: bool = True,
     save_plot_flag: bool = True,
     save_config: bool = True,
-):
+) -> Dict[str, object]:
     set_seed(seed, cfg["deterministic"])
 
     train_dataset, val_dataset, test_dataset = datasets
@@ -89,8 +185,8 @@ def _run_trial(
         seed,
     )
 
-    model = _build_model(arch, hparams, device)
-    optimizer = _create_optimizer(model, hparams)
+    model = _build_model(arch, hparams, cfg, dataset_info, device)
+    optimizer = _create_optimizer(model, hparams, cfg["training"])
 
     if log_prefix:
         print(f"[{log_prefix}] starting", flush=True)
@@ -133,6 +229,7 @@ def _run_trial(
 
         trial_config = {
             "architecture": arch,
+            "dataset": dataset_info,
             "hyperparameters": hparams,
             "seed": seed,
             "best_validation_loss": best_val_loss,
@@ -159,6 +256,129 @@ def _run_trial(
         "best_epoch": best_epoch,
         "terminating_epoch": terminating_epoch,
         "test_loss": test_loss,
+    }
+
+
+def _run_search_candidate(
+    arch: Dict,
+    hparams: Dict,
+    datasets,
+    dataset_info: Dict,
+    cfg: Dict,
+    device: torch.device,
+    seeds: List[int],
+    log_interval: int,
+    log_prefix: str,
+) -> Dict[str, object]:
+    seed_results = []
+    representative_result = None
+    representative_seed = None
+    representative_val = float("inf")
+
+    for seed in seeds:
+        seed_result = _run_trial(
+            arch=arch,
+            hparams=hparams,
+            datasets=datasets,
+            dataset_info=dataset_info,
+            cfg=cfg,
+            device=device,
+            seed=seed,
+            output_dir=None,
+            compute_test=True,
+            log_interval=log_interval,
+            log_prefix=f"{log_prefix} seed {seed}",
+            save_history=False,
+            save_plot_flag=False,
+            save_config=False,
+        )
+        seed_results.append({"seed": seed, **seed_result})
+        if seed_result["best_val_loss"] < representative_val:
+            representative_val = seed_result["best_val_loss"]
+            representative_seed = seed
+            representative_result = seed_result
+
+    validation_losses = [result["best_val_loss"] for result in seed_results]
+    test_losses = [result["test_loss"] for result in seed_results]
+    best_epochs = [result["best_epoch"] for result in seed_results]
+    terminating_epochs = [result["terminating_epoch"] for result in seed_results]
+
+    return {
+        "history": representative_result["history"] if representative_result else [],
+        "representative_seed": representative_seed,
+        "best_val_loss": compute_stats(validation_losses)["mean"],
+        "validation_loss_stats": compute_stats(validation_losses),
+        "test_loss": compute_stats(test_losses)["mean"],
+        "test_loss_stats": compute_stats(test_losses),
+        "best_epoch_mean": sum(best_epochs) / len(best_epochs) if best_epochs else float("nan"),
+        "terminating_epoch_mean": (
+            sum(terminating_epochs) / len(terminating_epochs)
+            if terminating_epochs
+            else float("nan")
+        ),
+        "seed_results": seed_results,
+    }
+
+
+def _evaluate_search_trials(
+    arch: Dict,
+    trial_specs: List[Dict[str, object]],
+    stage_name: str,
+    start_trial_idx: int,
+    datasets,
+    dataset_info: Dict,
+    cfg: Dict,
+    device: torch.device,
+    eval_seeds: List[int],
+    log_interval: int,
+) -> Dict[str, object]:
+    rows = []
+    best_candidate = None
+
+    for offset, trial_spec in enumerate(trial_specs):
+        trial_idx = start_trial_idx + offset
+        hparams = dict(trial_spec["hparams"])
+        result = _run_search_candidate(
+            arch=arch,
+            hparams=hparams,
+            datasets=datasets,
+            dataset_info=dataset_info,
+            cfg=cfg,
+            device=device,
+            seeds=eval_seeds,
+            log_interval=log_interval,
+            log_prefix=f"search {arch['name']} {stage_name} trial {offset + 1}/{len(trial_specs)}",
+        )
+
+        row = {
+            "trial": trial_idx,
+            "stage": stage_name,
+            "stage_trial": offset,
+            "best_val_loss": result["best_val_loss"],
+            "validation_loss_var": result["validation_loss_stats"]["var"],
+            "test_loss": result["test_loss"],
+            "test_loss_var": result["test_loss_stats"]["var"],
+            "best_epoch_mean": result["best_epoch_mean"],
+            "terminating_epoch_mean": result["terminating_epoch_mean"],
+            "representative_seed": result["representative_seed"],
+            **hparams,
+        }
+        rows.append(row)
+
+        if best_candidate is None or result["best_val_loss"] < best_candidate["best_val_loss"]:
+            best_candidate = {
+                "trial_idx": trial_idx,
+                "stage": stage_name,
+                "trial_spec": trial_spec,
+                "result": result,
+                "hparams": hparams,
+                "best_val_loss": result["best_val_loss"],
+            }
+
+    return {
+        "rows": rows,
+        "best_candidate": best_candidate,
+        "next_trial_idx": start_trial_idx + len(trial_specs),
     }
 
 
@@ -251,71 +471,114 @@ def run_search(cfg: Dict, arch_cfg: Dict, search_space: Dict, device: torch.devi
     output_dir = cfg["output_dir"]
     ensure_dir(output_dir)
 
-    datasets = get_datasets(cfg["data"], cfg["seed"], device)
+    train_dataset, val_dataset, test_dataset, dataset_info = get_datasets(
+        cfg["data"], cfg["seed"], device
+    )
+    datasets = (train_dataset, val_dataset, test_dataset)
     architectures = generate_architectures(arch_cfg)
     log_interval = cfg["training"].get("log_interval", 0)
+    search_method = str(cfg["search"].get("method", "random")).lower()
+    optimizer_name = str(cfg["training"].get("optimizer", "adamw")).lower()
+    parameter_space = get_searchable_parameters(search_space, optimizer_name)
+    eval_seeds = _get_search_eval_seeds(cfg)
+    retrain_seeds = [int(seed) for seed in cfg.get("retrain", {}).get("seeds", [])]
+    rng = random.Random(cfg["search"].get("seed", cfg["seed"]))
+
+    if not eval_seeds:
+        raise ValueError("search.eval_seeds must contain at least one seed.")
 
     overall_summary = []
-
-    rng = random.Random(cfg["search"]["seed"])
-    hparam_trials = [
-        sample_hyperparameters(search_space, rng) for _ in range(cfg["search"]["num_trials"])
-    ]
 
     for arch in architectures:
         arch_dir = os.path.join(output_dir, arch["name"])
         ensure_dir(arch_dir)
 
-        best_val_loss = float("inf")
-        best_hparams = None
-        best_history = None
-        best_epoch = None
-        best_terminating_epoch = None
-        best_trial_idx = 0
-
         search_results = []
+        best_candidate = None
+        next_trial_idx = 0
 
-        for trial_idx in range(cfg["search"]["num_trials"]):
-            trial_label = (
-                f"search {arch['name']} trial {trial_idx + 1}/{cfg['search']['num_trials']}"
-            )
-            hparams = dict(hparam_trials[trial_idx])
-            trial_seed = cfg["seed"]
-
-            result = _run_trial(
+        if search_method == "random":
+            num_trials = int(cfg["search"]["num_trials"])
+            trial_specs = [
+                {
+                    "hparams": sample_hyperparameters(
+                        search_space,
+                        optimizer_name,
+                        rng,
+                    ),
+                    "grid_indices": {},
+                }
+                for _ in range(num_trials)
+            ]
+            stage_eval = _evaluate_search_trials(
                 arch=arch,
-                hparams=hparams,
+                trial_specs=trial_specs,
+                stage_name="random",
+                start_trial_idx=next_trial_idx,
                 datasets=datasets,
+                dataset_info=dataset_info,
                 cfg=cfg,
                 device=device,
-                seed=trial_seed,
-                output_dir=None,
-                compute_test=True,
+                eval_seeds=eval_seeds,
                 log_interval=log_interval,
-                log_prefix=trial_label,
-                save_history=False,
-                save_plot_flag=False,
-                save_config=False,
             )
-
-            search_results.append(
-                {
-                    "trial": trial_idx,
-                    "best_val_loss": result["best_val_loss"],
-                    "test_loss": result["test_loss"],
-                    "best_epoch": result["best_epoch"],
-                    "terminating_epoch": result["terminating_epoch"],
-                    **hparams,
-                }
+            search_results.extend(stage_eval["rows"])
+            best_candidate = stage_eval["best_candidate"]
+            next_trial_idx = stage_eval["next_trial_idx"]
+        elif search_method == "two_stage_grid":
+            coarse_trials, coarse_axes = build_grid_trials(
+                parameter_space,
+                cfg["search"]["coarse_grid"],
             )
+            coarse_eval = _evaluate_search_trials(
+                arch=arch,
+                trial_specs=coarse_trials,
+                stage_name="coarse",
+                start_trial_idx=next_trial_idx,
+                datasets=datasets,
+                dataset_info=dataset_info,
+                cfg=cfg,
+                device=device,
+                eval_seeds=eval_seeds,
+                log_interval=log_interval,
+            )
+            search_results.extend(coarse_eval["rows"])
+            best_candidate = coarse_eval["best_candidate"]
+            next_trial_idx = coarse_eval["next_trial_idx"]
 
-            if result["best_val_loss"] < best_val_loss:
-                best_val_loss = result["best_val_loss"]
-                best_hparams = hparams
-                best_trial_idx = trial_idx
-                best_history = result["history"]
-                best_epoch = result["best_epoch"]
-                best_terminating_epoch = result["terminating_epoch"]
+            refinement_trials, _ = build_refinement_trials(
+                parameter_space=parameter_space,
+                coarse_axes=coarse_axes,
+                best_indices=best_candidate["trial_spec"]["grid_indices"],
+                refinement_grid_sizes=cfg["search"]["refinement_grid"],
+            )
+            refinement_eval = _evaluate_search_trials(
+                arch=arch,
+                trial_specs=refinement_trials,
+                stage_name="refinement",
+                start_trial_idx=next_trial_idx,
+                datasets=datasets,
+                dataset_info=dataset_info,
+                cfg=cfg,
+                device=device,
+                eval_seeds=eval_seeds,
+                log_interval=log_interval,
+            )
+            search_results.extend(refinement_eval["rows"])
+            next_trial_idx = refinement_eval["next_trial_idx"]
+            refinement_best = refinement_eval["best_candidate"]
+            if refinement_best and refinement_best["best_val_loss"] < best_candidate["best_val_loss"]:
+                best_candidate = refinement_best
+        else:
+            raise ValueError(f"Unsupported search method '{search_method}'.")
+
+        if best_candidate is None:
+            raise ValueError(f"Search produced no candidates for architecture {arch['name']}.")
+
+        best_hparams = best_candidate["hparams"]
+        best_result = best_candidate["result"]
+        best_history = best_result["history"]
+        best_trial_idx = best_candidate["trial_idx"]
 
         save_dicts_csv(os.path.join(arch_dir, "search_results.csv"), search_results)
 
@@ -329,44 +592,55 @@ def run_search(cfg: Dict, arch_cfg: Dict, search_space: Dict, device: torch.devi
             os.path.join(arch_dir, "best_hyperparameters.yaml"),
             {
                 "architecture": arch,
+                "dataset": dataset_info,
                 "hyperparameters": best_hparams,
                 "best_trial_idx": best_trial_idx,
-                "best_validation_loss": best_val_loss,
-                "best_epoch": best_epoch,
-                "terminating_epoch": best_terminating_epoch,
+                "best_trial_stage": best_candidate["stage"],
+                "search_method": search_method,
+                "search_eval_seeds": eval_seeds,
+                "best_validation_loss": best_result["best_val_loss"],
+                "validation_loss_stats": best_result["validation_loss_stats"],
+                "test_loss_stats": best_result["test_loss_stats"],
+                "best_epoch_mean": best_result["best_epoch_mean"],
+                "terminating_epoch_mean": best_result["terminating_epoch_mean"],
+                "representative_seed": best_result["representative_seed"],
             },
         )
 
-        retrain_dir = os.path.join(arch_dir, "retrain")
-        ensure_dir(retrain_dir)
-        test_losses = []
-        seed_rows = []
-        for seed in cfg["retrain"]["seeds"]:
-            seed_dir = os.path.join(retrain_dir, f"seed_{seed}")
-            result = _run_trial(
-                arch=arch,
-                hparams=best_hparams,
-                datasets=datasets,
-                cfg=cfg,
-                device=device,
-                seed=seed,
-                output_dir=seed_dir,
-                compute_test=True,
-                log_interval=log_interval,
-                log_prefix=f"search {arch['name']} retrain seed {seed}",
-                save_history=False,
-                save_plot_flag=False,
-                save_config=True,
-            )
-            test_losses.append(result["test_loss"])
-            seed_rows.append({"seed": seed, "test_loss": result["test_loss"]})
+        test_stats = best_result["test_loss_stats"]
+        if retrain_seeds:
+            retrain_dir = os.path.join(arch_dir, "retrain")
+            ensure_dir(retrain_dir)
+            test_losses = []
+            seed_rows = []
+            for seed in retrain_seeds:
+                seed_dir = os.path.join(retrain_dir, f"seed_{seed}")
+                result = _run_trial(
+                    arch=arch,
+                    hparams=best_hparams,
+                    datasets=datasets,
+                    dataset_info=dataset_info,
+                    cfg=cfg,
+                    device=device,
+                    seed=seed,
+                    output_dir=seed_dir,
+                    compute_test=True,
+                    log_interval=log_interval,
+                    log_prefix=f"search {arch['name']} retrain seed {seed}",
+                    save_history=False,
+                    save_plot_flag=False,
+                    save_config=True,
+                )
+                test_losses.append(result["test_loss"])
+                seed_rows.append({"seed": seed, "test_loss": result["test_loss"]})
 
-        save_dicts_csv(os.path.join(retrain_dir, "seed_losses.csv"), seed_rows)
+            save_dicts_csv(os.path.join(retrain_dir, "seed_losses.csv"), seed_rows)
+            test_stats = compute_stats(test_losses)
 
-        test_stats = compute_stats(test_losses)
         summary = {
             "architecture": arch,
-            "best_validation_loss": best_val_loss,
+            "dataset": dataset_info,
+            "best_validation_loss": best_result["best_val_loss"],
             "test_loss_stats": test_stats,
         }
         save_yaml(os.path.join(arch_dir, "summary.yaml"), summary)
@@ -375,7 +649,12 @@ def run_search(cfg: Dict, arch_cfg: Dict, search_space: Dict, device: torch.devi
     save_yaml(os.path.join(output_dir, "summary.yaml"), {"architectures": overall_summary})
     save_yaml(
         os.path.join(output_dir, "search_meta.yaml"),
-        {"search_training_seed": cfg["seed"]},
+        {
+            "dataset": dataset_info,
+            "search_method": search_method,
+            "search_eval_seeds": eval_seeds,
+            **({"search_training_seed": eval_seeds[0]} if len(eval_seeds) == 1 else {}),
+        },
     )
     _write_search_summary_artifacts(
         output_dir=output_dir,
@@ -388,14 +667,18 @@ def run_transfer(cfg: Dict, arch_cfg: Dict, device: torch.device) -> None:
     output_dir = cfg["output_dir"]
     ensure_dir(output_dir)
 
-    datasets = get_datasets(cfg["data"], cfg["seed"], device)
+    train_dataset, val_dataset, test_dataset, dataset_info = get_datasets(
+        cfg["data"], cfg["seed"], device
+    )
+    datasets = (train_dataset, val_dataset, test_dataset)
     architectures = generate_architectures(arch_cfg)
     log_interval = cfg["training"].get("log_interval", 0)
 
     # Load best hyperparameters from search phase
     search_dir = cfg["transfer"]["search_dir"]
+    search_meta = _load_search_meta(search_dir)
+    _assert_transfer_dataset_compatibility(dataset_info, search_meta["dataset"])
     best_hparams = {}
-    search_test_means = {}
     best_trial_indices = {}
 
     # Retrain results: {arch_name: {seed: test_loss}}
@@ -413,11 +696,8 @@ def run_transfer(cfg: Dict, arch_cfg: Dict, device: torch.device) -> None:
             )
         with open(hparams_path, "r", encoding="utf-8") as f:
             hparams_data = yaml.safe_load(f)
-        with open(summary_path, "r", encoding="utf-8") as f:
-            summary_data = yaml.safe_load(f)
 
         best_hparams[arch["name"]] = hparams_data["hyperparameters"]
-        search_test_means[arch["name"]] = summary_data["test_loss_stats"]["mean"]
 
         # Load best trial index (may be absent in older search outputs)
         if "best_trial_idx" in hparams_data:
@@ -441,12 +721,7 @@ def run_transfer(cfg: Dict, arch_cfg: Dict, device: torch.device) -> None:
                 }
 
     # Load search training seed (may be absent in older search outputs)
-    search_training_seed = None
-    search_meta_path = os.path.join(search_dir, "search_meta.yaml")
-    if os.path.exists(search_meta_path):
-        with open(search_meta_path, "r", encoding="utf-8") as f:
-            search_meta = yaml.safe_load(f)
-        search_training_seed = search_meta["search_training_seed"]
+    search_training_seed = search_meta.get("search_training_seed")
 
     has_search_cache = bool(search_test_losses and best_trial_indices and search_training_seed is not None)
     has_retrain_cache = bool(retrain_test_losses)
@@ -551,6 +826,7 @@ def run_transfer(cfg: Dict, arch_cfg: Dict, device: torch.device) -> None:
                         arch=target_arch,
                         hparams=hparams,
                         datasets=datasets,
+                        dataset_info=dataset_info,
                         cfg=cfg,
                         device=device,
                         seed=seed,
@@ -598,25 +874,34 @@ def run_transfer(cfg: Dict, arch_cfg: Dict, device: torch.device) -> None:
     # Compute regret matrix
     regret_matrix = []
     relative_regret_matrix = []
+    diagonal_means = {
+        result["target_arch"]: result["mean"]
+        for result in transfer_results
+        if result["target_arch"] == result["source_arch"]
+    }
     for result in transfer_results:
         target = result["target_arch"]
         source = result["source_arch"]
-        baseline = search_test_means[target]
+        baseline = diagonal_means.get(target)
         regret_matrix.append(
             {
                 "target_arch": target,
                 "source_arch": source,
-                "mean_regret": result["mean"] - baseline,
+                "mean_regret": result["mean"] - baseline if baseline is not None else float("nan"),
                 "var_regret": result["var"],
-                "min_regret": result["min"] - baseline,
-                "max_regret": result["max"] - baseline,
+                "min_regret": result["min"] - baseline if baseline is not None else float("nan"),
+                "max_regret": result["max"] - baseline if baseline is not None else float("nan"),
             }
         )
         relative_regret_matrix.append(
             {
                 "target_arch": target,
                 "source_arch": source,
-                "mean_relative_regret": result["mean"] / baseline if baseline else float("nan"),
+                "mean_relative_regret": (
+                    result["mean"] / baseline
+                    if baseline not in (None, 0.0)
+                    else float("nan")
+                ),
             }
         )
 

@@ -1,0 +1,9 @@
+sgd:
+  lr:
+    min: 1.0e-04
+    max: 1.0e+00
+    scale: log
+  regularization_strength:
+    min: 1.0e-06
+    max: 1.0e-02
+    scale: log

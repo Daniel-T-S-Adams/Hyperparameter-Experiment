@@ -1,0 +1,5 @@
+run_dir: runs/mnist-binary-3v8-sgd-grid-70trials-30seeds
+search_output_dir: runs/mnist-binary-3v8-sgd-grid-70trials-30seeds/search
+transfer_output_dir: runs/mnist-binary-3v8-sgd-grid-70trials-30seeds/transfer
+search_config_path: configs/search_sgd_binary.yaml
+transfer_config_path: configs/transfer_sgd_binary.yaml
